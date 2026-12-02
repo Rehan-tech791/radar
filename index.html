@@ -1,0 +1,736 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ULTRON RADAR</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #050306;
+  color: #ff304f;
+  font-family: Arial, sans-serif;
+}
+
+header {
+  padding: 20px 16px;
+  border-bottom: 1px solid #59101e;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.logo {
+  font-size: 25px;
+  font-weight: 900;
+  letter-spacing: 4px;
+  text-shadow: 0 0 15px red;
+}
+
+.status {
+  font-size: 10px;
+  color: #ff6578;
+}
+
+main {
+  max-width: 650px;
+  margin: auto;
+  padding: 15px;
+}
+
+.panel {
+  border: 1px solid #651323;
+  background: linear-gradient(145deg, #16070c, #080407);
+  border-radius: 12px;
+  padding: 15px;
+  margin-bottom: 15px;
+  box-shadow: 0 0 18px #31081255;
+}
+
+.heading {
+  font-size: 12px;
+  letter-spacing: 3px;
+  margin-bottom: 12px;
+}
+
+.radar-wrap {
+  width: 100%;
+  max-width: 440px;
+  margin: auto;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.readings {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.reading {
+  background: #10070b;
+  border: 1px solid #48101c;
+  border-radius: 8px;
+  padding: 12px 5px;
+  text-align: center;
+}
+
+.reading small {
+  display: block;
+  font-size: 9px;
+  color: #bb6877;
+  margin-bottom: 8px;
+}
+
+.reading strong {
+  font-size: 19px;
+  color: #ff304f;
+}
+
+.system {
+  font-size: 12px;
+  line-height: 2;
+  color: #e6a2ad;
+  overflow-wrap: anywhere;
+}
+
+button {
+  width: 100%;
+  padding: 14px;
+  background: #a50927;
+  border: 1px solid #ff304f;
+  color: white;
+  font-weight: bold;
+  letter-spacing: 2px;
+  border-radius: 7px;
+  margin-top: 12px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.secondary {
+  background: #18070c;
+}
+
+.note {
+  color: #bb8790;
+  font-size: 11px;
+  line-height: 1.6;
+  margin-top: 10px;
+}
+
+footer {
+  text-align: center;
+  color: #82404c;
+  font-size: 10px;
+  padding: 20px;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <div class="logo">ULTRON</div>
+  <div class="status" id="topStatus">● DEMO MODE</div>
+</header>
+
+<main>
+
+<section class="panel">
+  <div class="heading">01 / RADAR SCANNER</div>
+  <div class="radar-wrap">
+    <canvas id="radar" width="600" height="600"></canvas>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="heading">02 / LIVE TELEMETRY</div>
+
+  <div class="readings">
+    <div class="reading">
+      <small>ANGLE</small>
+      <strong id="angle">000°</strong>
+    </div>
+
+    <div class="reading">
+      <small>DISTANCE</small>
+      <strong id="distance">-- cm</strong>
+    </div>
+
+    <div class="reading">
+      <small>SCAN POINTS</small>
+      <strong id="targets">03</strong>
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="heading">03 / SYSTEM INFORMATION</div>
+
+  <div class="system" id="systemInfo">
+    CONTROLLER: ARDUINO UNO<br>
+    SENSOR: HC-SR04<br>
+    SCANNER: SERVO MOTOR<br>
+    CONNECTION: DEMO MODE<br>
+    MAX RANGE: 200 CM<br>
+    STATUS: DEMONSTRATION
+  </div>
+
+  <button id="connectButton" onclick="connectArduino()">
+    CONNECT ARDUINO (USB)
+  </button>
+
+  <button id="disconnectButton"
+          class="secondary"
+          onclick="disconnectArduino()"
+          hidden>
+    DISCONNECT ARDUINO
+  </button>
+
+  <button id="modeButton"
+          class="secondary"
+          onclick="toggleDemo()">
+    STOP DEMO SCANNING
+  </button>
+
+  <p class="note" id="helpText">
+    Demo targets are simulated. Connect a compatible Arduino over USB
+    to display live sensor readings.
+  </p>
+</section>
+
+</main>
+
+<footer>
+  ULTRON RADAR SYSTEM // VERSION 3.1
+</footer>
+
+<script>
+
+const canvas = document.getElementById("radar");
+const ctx = canvas.getContext("2d");
+
+const MAX_RANGE = 200;
+
+let angle = 0;
+let running = true;
+let animationTime = 0;
+let mode = "demo";
+
+let serialPort = null;
+let serialReader = null;
+let readTask = null;
+let manualDisconnect = false;
+let disconnecting = false;
+
+let liveHits = [];
+let latestDistance = null;
+let previousAngle = null;
+let receivedData = false;
+
+const demoTargets = [
+  { angle: 35, distance: 85, width: 24 },
+  { angle: 95, distance: 145, width: 30 },
+  { angle: 145, distance: 110, width: 22 }
+];
+
+function setStatus(connection, top) {
+
+  document.getElementById("systemInfo").innerHTML =
+    "CONTROLLER: ARDUINO UNO<br>" +
+    "SENSOR: HC-SR04<br>" +
+    "SCANNER: SERVO MOTOR<br>" +
+    "CONNECTION: " + connection + "<br>" +
+    "MAX RANGE: 200 CM<br>" +
+    "STATUS: " +
+    (mode === "live" ? "LIVE DATA" : "DEMONSTRATION");
+
+  document.getElementById("topStatus").textContent =
+    "● " + top;
+}
+
+function drawDetectionRegion(cx, cy, radius, target) {
+
+  const rad = Math.PI - target.angle * Math.PI / 180;
+  const d = target.distance / MAX_RANGE * radius;
+
+  const x = cx + d * Math.cos(rad);
+  const y = cy - d * Math.sin(rad);
+
+  const pulse = 1 + Math.sin(animationTime * 0.06) * 0.12;
+  const size = target.width * pulse;
+
+  ctx.save();
+
+  const gradient = ctx.createRadialGradient(
+    x, y, 2, x, y, size * 2
+  );
+
+  gradient.addColorStop(0, "rgba(255,48,79,0.75)");
+  gradient.addColorStop(0.35, "rgba(255,30,65,0.38)");
+  gradient.addColorStop(1, "rgba(255,20,50,0)");
+
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(x, y, size * 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.shadowBlur = 22;
+  ctx.shadowColor = "#ff173e";
+
+  ctx.fillStyle = "rgba(255,48,79,0.30)";
+  ctx.strokeStyle = "rgba(255,80,105,0.85)";
+  ctx.lineWidth = 1.5;
+
+  ctx.beginPath();
+  ctx.arc(x, y, size, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawRadar() {
+
+  const cx = 300;
+  const cy = 300;
+  const radius = 265;
+
+  ctx.clearRect(0, 0, 600, 600);
+
+  ctx.fillStyle = "#080308";
+  ctx.fillRect(0, 0, 600, 600);
+
+  // Radar rings
+
+  ctx.strokeStyle = "#7d142b";
+  ctx.lineWidth = 1.5;
+
+  for (let r = 65; r <= radius; r += 65) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, Math.PI, 0);
+    ctx.stroke();
+  }
+
+  // Guide lines
+
+  for (let a = 0; a <= 180; a += 30) {
+
+    const rad = Math.PI - a * Math.PI / 180;
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(
+      cx + radius * Math.cos(rad),
+      cy - radius * Math.sin(rad)
+    );
+    ctx.stroke();
+  }
+
+  // Baseline
+
+  ctx.beginPath();
+  ctx.moveTo(cx - radius, cy);
+  ctx.lineTo(cx + radius, cy);
+  ctx.stroke();
+
+  // Detection regions
+
+  const visibleTargets =
+    mode === "live" ? liveHits : demoTargets;
+
+  visibleTargets.forEach(target => {
+    drawDetectionRegion(cx, cy, radius, target);
+  });
+
+  // Scanning beam
+
+  const rad = Math.PI - angle * Math.PI / 180;
+  const x = cx + radius * Math.cos(rad);
+  const y = cy - radius * Math.sin(rad);
+
+  ctx.save();
+  ctx.shadowBlur = 20;
+  ctx.shadowColor = "red";
+  ctx.strokeStyle = "#ff304f";
+  ctx.lineWidth = 3;
+
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(x, y);
+  ctx.stroke();
+  ctx.restore();
+
+  // Center point
+
+  ctx.fillStyle = "#ff304f";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Angle labels
+
+  ctx.fillStyle = "#ff7185";
+  ctx.font = "16px Arial";
+  ctx.textAlign = "center";
+
+  [0, 30, 60, 90, 120, 150, 180].forEach(a => {
+
+    const rad = Math.PI - a * Math.PI / 180;
+
+    ctx.fillText(
+      a + "°",
+      cx + 290 * Math.cos(rad),
+      cy - 290 * Math.sin(rad)
+    );
+  });
+}
+
+function updateTelemetry() {
+
+  const visibleTargets =
+    mode === "live" ? liveHits : demoTargets;
+
+  document.getElementById("targets").textContent =
+    String(visibleTargets.length).padStart(2, "0");
+
+  if (mode === "demo") {
+
+    const nearest = Math.min(
+      ...demoTargets.map(t => t.distance)
+    );
+
+    document.getElementById("distance").textContent =
+      nearest + " cm";
+
+  } else {
+
+    document.getElementById("distance").textContent =
+      latestDistance === null
+        ? "NO ECHO"
+        : latestDistance.toFixed(1) + " cm";
+  }
+
+  document.getElementById("angle").textContent =
+    Math.round(angle).toString().padStart(3, "0") + "°";
+}
+
+function update() {
+
+  animationTime++;
+
+  if (mode === "demo" && running) {
+
+    angle += 1.5;
+
+    if (angle >= 180) angle = 0;
+  }
+
+  drawRadar();
+  updateTelemetry();
+
+  requestAnimationFrame(update);
+}
+
+function toggleDemo() {
+
+  if (mode !== "demo") return;
+
+  running = !running;
+
+  document.getElementById("modeButton").textContent =
+    running ? "STOP DEMO SCANNING" : "START DEMO SCANNING";
+}
+
+// Arduino sends: angle,distance
+
+function processSerialLine(line) {
+
+  const parts = line.trim().split(",");
+
+  if (parts.length !== 2) return;
+
+  const a = Number(parts[0]);
+  const d = Number(parts[1]);
+
+  if (!Number.isFinite(a) ||
+      !Number.isFinite(d) ||
+      a < 0 || a > 180) return;
+
+  receivedData = true;
+  angle = a;
+
+  // Clear old sweep when servo reverses direction.
+
+  if (previousAngle !== null) {
+
+    const forwardToReverse =
+      previousAngle >= 175 && a < previousAngle;
+
+    const reverseToForward =
+      previousAngle <= 5 && a > previousAngle;
+
+    if (forwardToReverse || reverseToForward) {
+      liveHits = [];
+    }
+  }
+
+  previousAngle = a;
+
+  latestDistance =
+    d >= 2 && d <= MAX_RANGE ? d : null;
+
+  const index = Math.round(a);
+
+  liveHits = liveHits.filter(
+    hit => Math.round(hit.angle) !== index
+  );
+
+  if (latestDistance !== null) {
+
+    liveHits.push({
+      angle: a,
+      distance: latestDistance,
+      width: 13
+    });
+  }
+
+  // Update live connection status after valid data arrives.
+
+  setStatus("LIVE USB DATA", "LIVE RADAR");
+
+  document.getElementById("helpText").textContent =
+    "Arduino data received successfully. Radar is displaying sensor readings.";
+}
+
+// READ SERIAL DATA
+
+async function readSerial(reader) {
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+
+    while (true) {
+
+      const result = await reader.read();
+
+      if (result.done) break;
+
+      buffer += decoder.decode(result.value, {
+        stream: true
+      });
+
+      // Prevent an unexpectedly long incomplete line.
+
+      if (buffer.length > 2000) {
+        buffer = buffer.slice(-500);
+      }
+
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        processSerialLine(line);
+      }
+    }
+
+  } catch (error) {
+
+    if (!manualDisconnect) {
+
+      document.getElementById("helpText").textContent =
+        "Serial connection interrupted: " + error.message;
+    }
+
+  } finally {
+
+    try {
+      reader.releaseLock();
+    } catch (_) {}
+
+    if (serialReader === reader) {
+      serialReader = null;
+    }
+
+    if (!manualDisconnect && mode === "live") {
+      await finishDisconnect();
+    }
+  }
+}
+
+// CONNECT ARDUINO
+
+async function connectArduino() {
+
+  if (!("serial" in navigator)) {
+
+    document.getElementById("helpText").textContent =
+      "Web Serial is unavailable in this browser or device. " +
+      "Try a supported, up-to-date browser.";
+
+    return;
+  }
+
+  if (serialPort || disconnecting) return;
+
+  const connectButton =
+    document.getElementById("connectButton");
+
+  connectButton.disabled = true;
+
+  try {
+
+    manualDisconnect = false;
+
+    serialPort = await navigator.serial.requestPort();
+
+    await serialPort.open({ baudRate: 9600 });
+
+    mode = "live";
+    running = false;
+    liveHits = [];
+    latestDistance = null;
+    previousAngle = null;
+    receivedData = false;
+
+    document.getElementById("connectButton").hidden = true;
+    document.getElementById("disconnectButton").hidden = false;
+    document.getElementById("modeButton").hidden = true;
+
+    setStatus("USB CONNECTED - WAITING FOR DATA", "USB CONNECTED");
+
+    document.getElementById("helpText").textContent =
+      "USB connected. Waiting for Arduino readings at 9600 baud.";
+
+    serialReader = serialPort.readable.getReader();
+
+    const reader = serialReader;
+
+    readTask = readSerial(reader);
+
+    await readTask;
+
+  } catch (error) {
+
+    if (!manualDisconnect) {
+
+      document.getElementById("helpText").textContent =
+        "Connection failed: " + error.message +
+        ". Check USB cable, OTG and browser compatibility.";
+    }
+
+    await finishDisconnect();
+
+  } finally {
+
+    connectButton.disabled = false;
+    readTask = null;
+  }
+}
+
+// DISCONNECT CLEANUP
+
+async function finishDisconnect() {
+
+  if (disconnecting) return;
+
+  disconnecting = true;
+
+  const port = serialPort;
+
+  serialPort = null;
+  serialReader = null;
+
+  try {
+
+    if (port) {
+      await port.close();
+    }
+
+  } catch (_) {
+    // Port may already be disconnected.
+  }
+
+  mode = "demo";
+  running = true;
+  angle = 0;
+
+  liveHits = [];
+  latestDistance = null;
+  previousAngle = null;
+  receivedData = false;
+
+  document.getElementById("connectButton").hidden = false;
+  document.getElementById("disconnectButton").hidden = true;
+  document.getElementById("modeButton").hidden = false;
+
+  document.getElementById("modeButton").textContent =
+    "STOP DEMO SCANNING";
+
+  document.getElementById("helpText").textContent =
+    "Disconnected. Demo targets are back. Connect Arduino to display live readings.";
+
+  setStatus("DEMO MODE", "DEMO MODE");
+
+  disconnecting = false;
+}
+
+// USER DISCONNECT
+
+async function disconnectArduino() {
+
+  if (disconnecting) return;
+
+  manualDisconnect = true;
+
+  const reader = serialReader;
+
+  if (reader) {
+
+    try {
+      await reader.cancel();
+    } catch (_) {}
+  }
+
+  if (readTask) {
+    try {
+      await readTask;
+    } catch (_) {}
+  }
+
+  await finishDisconnect();
+}
+
+// HANDLE PHYSICAL USB DISCONNECTION
+
+if ("serial" in navigator) {
+
+  navigator.serial.addEventListener("disconnect", event => {
+
+    if (event.target === serialPort && mode === "live") {
+      disconnectArduino();
+    }
+  });
+}
+
+update();
+
+</script>
+
+</body>
+</html>
